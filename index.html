@@ -133,6 +133,25 @@ textarea.field{resize:vertical}.pre{white-space:pre-wrap}.small{font-size:13px}
 .kc code{font:14px ui-monospace,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .ks .err:empty{display:none}
 @media(max-width:380px){.keyb{padding:0 9px 0 8px;font-size:11.5px;gap:5px}}
+
+.composer .cbox #model{max-width:none;min-width:0;flex:0 1 auto}
+#model span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#effort{height:40px;flex:none;display:flex;align-items:center;gap:6px}
+#effort svg{width:15px;height:15px}
+.menu.eff{left:auto;right:14px;min-width:min(86vw,270px)}
+.menu.eff button{flex-direction:column;align-items:flex-start;gap:0}
+.menu.eff button small{color:var(--muted);font-weight:400;font-size:12px}
+.menu.eff button.on{background:#1f1f29;box-shadow:inset 0 0 0 1px #3a3a46}
+.mode{display:flex;align-items:center;gap:8px;margin:4px 8px 0;padding:6px 8px 6px 12px;border-radius:99px;background:#15151b;border:1px solid var(--line);font-size:12.5px;font-weight:700;width:fit-content}
+.mode[hidden]{display:none}
+.mode svg{width:15px;height:15px}
+.mode button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:17px;line-height:1;padding:0 4px}
+.gi{display:flex;flex-direction:column;gap:10px;margin:6px 0;white-space:normal}
+.gi figure{margin:0;max-width:420px}
+.gi img{width:100%;height:auto;border-radius:16px;display:block;background:#15151b;min-height:120px;border:1px solid var(--line)}
+.gi .btn{margin-top:8px;padding:8px 14px;font-size:13px}
+.ct{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1}
+.cl{color:var(--muted);font-size:12.5px;font-weight:600;white-space:nowrap;flex:none}
 </style>
 </head>
 <body>
@@ -144,7 +163,7 @@ const CONFIG = {
 };
 const MODELS = {
   hydrogen: { id: 'gemini-4-hydrogen',     name: 'Astryx 4 Carbon',          sub: 'Gemini 4 Hydrogen · smartest, best for coding', think: 'MEDIUM' },
-  anti:     { id: 'gemma-4',               name: 'Astryx 4 Antigravity',     sub: 'Gemma 4 · open model',                          sys: false },
+  anti:     { id: 'gemma-4',               name: 'Astryx 4 Antigravity',     sub: 'Gemma 4 · open model',                          sys: false, max: 8192 },
   f38:      { id: 'gemini-3.8-flash',      name: 'Astryx 3.8 Flash',         sub: 'Gemini 3.8 Flash · fast and capable',           think: 'LOW' },
   l35:      { id: 'gemini-3.5-flash-lite', name: 'Astryx 3.5 Flash Lite',    sub: 'Gemini 3.5 Flash Lite · very fast' },
   fast:     { id: 'gemini-3.1-flash-lite', name: 'Astryx 3.1 Flash-Lite',    sub: 'Gemini 3.1 Flash-Lite · quickest' }
@@ -163,8 +182,62 @@ const store = {
   del(k){ try { localStorage.removeItem('astryx:' + k); } catch(e){} }
 };
 let user = store.get('user'), modelKey = store.get('model'), chats = [], projects = [], cur = null, np = null, job = null;
-if (!MODELS[modelKey]) modelKey = 'hydrogen';
+if (!MODELS[modelKey]) modelKey = 'f38';   // Flash by default: far lighter on your quota than the big model
+const IMAGE_MODELS = ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'];   // tried in order
+const EFFORTS = {
+  low:    { n: 'Low',    d: 'Quick answers, lightest on usage', lvl: 'LOW',    tok: 4096,  p: 'Answer briefly and directly. Skip long explanations unless asked.' },
+  medium: { n: 'Medium', d: 'Balanced (default)',               lvl: 'MEDIUM', tok: 8192,  p: '' },
+  high:   { n: 'High',   d: 'Thinks longer on harder problems', lvl: 'HIGH',   tok: 16384, p: 'Think carefully before answering and check your work.' },
+  extra:  { n: 'Extra',  d: 'Deep reasoning for tough tasks',   lvl: 'HIGH',   tok: 32768, p: 'Reason deeply and step by step. Consider edge cases and alternative approaches, then verify your answer before replying.' },
+  max:    { n: 'Max',    d: 'Most thorough, uses the most usage', lvl: 'HIGH', tok: 65536, p: 'Use maximum effort. Reason exhaustively, test your solution mentally against several cases, look for flaws in your own answer and fix them before replying. Be complete and thorough.' }
+};
+let effort = store.get('effort'); if (!EFFORTS[effort]) effort = 'medium';
 let busy = false;
+
+/* ---------- generated images (kept in IndexedDB so chats stay small) ---------- */
+const imgMem = new Map();
+let idbP = null;
+const idb = () => idbP || (idbP = new Promise(ok => { try { const q = indexedDB.open('astryx-img', 1); q.onupgradeneeded = () => q.result.createObjectStore('i'); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); } catch (e) { ok(null); } }));
+async function imgPut(id, url){ imgMem.set(id, url); const db = await idb(); if (!db) return; try { db.transaction('i', 'readwrite').objectStore('i').put(url, id); } catch (e) {} }
+async function imgGet(id){
+  if (imgMem.has(id)) return imgMem.get(id);
+  const db = await idb(); if (!db) return '';
+  return new Promise(ok => { try { const q = db.transaction('i').objectStore('i').get(id); q.onsuccess = () => { if (q.result) imgMem.set(id, q.result); ok(q.result || ''); }; q.onerror = () => ok(''); } catch (e) { ok(''); } });
+}
+async function imgDel(id){ imgMem.delete(id); const db = await idb(); if (!db) return; try { db.transaction('i', 'readwrite').objectStore('i').delete(id); } catch (e) {} }
+const dropImgs = cs => (Array.isArray(cs) ? cs : [cs]).forEach(c => (c.msgs || []).forEach(m => (m.img || []).forEach(i => imgDel(i.id))));
+function hydrate(root){ root.querySelectorAll('img[data-iid]').forEach(im => imgGet(im.dataset.iid).then(u => { if (u) im.src = u; else im.alt = 'This image is no longer stored on this device'; })); }
+const autoImg = t => !/\b(code|html|css|javascript|python|canvas|svg|script|function|program|app)\b/i.test(t) &&
+  (/^\s*(please\s+)?(draw|paint|sketch|illustrate)\b/i.test(t) ||
+   /\b(generate|create|make|render|design|produce)\b[^.\n]{0,20}\b(image|picture|photo|illustration|drawing|painting|wallpaper|poster|logo|portrait|artwork)s?\b[^.\n]{0,12}\b(of|for|showing|with|that)\b/i.test(t) ||
+   /^\s*(an?\s+)?(image|picture|photo) of\b/i.test(t));
+
+/* ---------- notifications: tells you when a reply finishes while you're in another app or tab ---------- */
+let swReg = null;
+const origTitle = document.title;
+const away = () => document.hidden || !document.hasFocus();
+function initSw(){ if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return; navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {}); }
+async function askNotify(){ if (store.get('notify') === false || !('Notification' in window) || Notification.permission !== 'default') return; try { await Notification.requestPermission(); } catch (e) {} }
+function notify(title, text){
+  if (!away()) return;
+  try { document.title = '\u2713 ' + title; navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+  if (store.get('notify') === false || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const o = { body: text, tag: 'astryx', renotify: true, icon: LOGO, badge: LOGO };
+  if (swReg && swReg.showNotification) swReg.showNotification(title, o).catch(() => {});
+  else { try { const n = new Notification(title, o); n.onclick = () => { window.focus(); n.close(); }; } catch (e) {} }
+}
+const unTitle = () => { document.title = origTitle; };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) unTitle(); });
+addEventListener('focus', unTitle);
+const noteLabel = () => !('Notification' in window) ? 'Notifications not supported here'
+  : Notification.permission === 'denied' ? 'Notifications blocked in browser settings'
+  : (store.get('notify') !== false && Notification.permission === 'granted') ? 'Notifications: On' : 'Notifications: Off (tap to turn on)';
+
+/* keep the screen awake while Astryx is working so the reply isn't cut off */
+let wl = null;
+async function wake(on){ try { if (on && !wl && navigator.wakeLock && !document.hidden) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); } else if (!on && wl) { await wl.release(); wl = null; } } catch (e) { wl = null; } }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && busy) wake(true); });
+const needsSearch = t => /\b(latest|current|currently|today|tonight|now|news|price|prices|weather|score|scores|stock|release|released|version|update|updated|recent|recently|search|look up|who is|who won|202\d)\b/i.test(t || '');
 
 /* ---------- API keys (up to 3, stored only on this device, per signed-in user) ---------- */
 let keyIdx = 0, keyBad = false;
@@ -224,14 +297,15 @@ const isJs = o => /^(js|javascript)$/.test(o.lang);
 const fmtT = ms => { const t = Math.max(1, Math.round(ms / 1000)), m = Math.floor(t / 60); return m ? m + 'm ' + (t % 60) + 's' : t + 's'; };
 const thLine = ms => ms == null ? '' : '<div class="th">Thought for ' + fmtT(ms) + '</div>';
 
+const lc = c => { const n = c ? c.split('\n').length : 0; return n + (n === 1 ? ' line' : ' lines'); };
 function codeCard(p, open){
   const hm = p.match(/^([\w+#.-]+)?(?:[ :]+([^\n]*))?\n/);
   const o = { lang: ((hm && hm[1]) || '').toLowerCase(), name: ((hm && hm[2]) || '').trim(), code: (hm ? p.slice(hm[0].length) : p).replace(/\n$/, '') };
   if (!o.name) { const t = o.code.match(/<title[^>]*>([^<]{1,60})<\/title>/i); o.name = t ? t[1].trim() : ''; }
-  if (open) return '<div class="cc"><div class="cr"><b class="cn">' + esc(o.name || 'Writing code') + '</b><span class="dots"><i></i><i></i><i></i></span></div></div>';
+  if (open) return '<div class="cc"><div class="cr"><div class="ct"><b class="cn">' + esc(o.name || 'Writing code') + '</b><span class="cl">' + lc(o.code) + '</span></div><span class="dots"><i></i><i></i><i></i></span></div></div>';
   if (!o.name) o.name = isHtml(o) ? 'Web app' : (o.lang ? o.lang.toUpperCase() + ' code' : 'Code');
   const run = isHtml(o) || isJs(o);
-  return '<div class="cc" data-ci="' + codeId(o) + '"><div class="cr"><b class="cn">' + esc(o.name) + '</b>' +
+  return '<div class="cc" data-ci="' + codeId(o) + '"><div class="cr"><div class="ct"><b class="cn">' + esc(o.name) + '</b><span class="cl">' + lc(o.code) + '</span></div>' +
     '<button type="button" class="cb" data-dl aria-label="Download">' + ICO.up + '</button></div>' +
     (run ? '<button type="button" class="cx" data-run><span>Run</span>' + ICO.play + '</button>' : '') + '</div>';
 }
@@ -510,7 +584,9 @@ const ICO = {
   chev: I('<path d="M6 9l6 6 6-6"/>'),
   up: I('<path d="M12 19V5M5 12l7-7 7 7"/>'),
   play: I('<path d="M7 5l12 7-12 7z"/>'),
-  key: I('<circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/>')
+  key: I('<circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/>'),
+  spark: I('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
+  bolt: I('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>')
 };
 
 /* ---------- chat ---------- */
@@ -525,14 +601,18 @@ function showChat(){
         <button type="button" data-a="file" role="menuitem">${ICO.file}<span>Upload files</span></button>
         <button type="button" data-a="cam" role="menuitem">${ICO.cam}<span>Take photo</span></button>
         <button type="button" data-a="img" role="menuitem">${ICO.img}<span>Upload photos</span></button>
+        <button type="button" data-a="gen" role="menuitem">${ICO.spark}<span>Create image</span></button>
       </div>
       <div class="menu mods" id="mm" hidden role="menu"></div>
+      <div class="menu eff" id="ef" hidden role="menu"></div>
       <div class="cbox">
+        <div class="mode" id="mode" hidden>${ICO.spark}<span>Image mode</span><button type="button" id="modex" aria-label="Turn off image mode">×</button></div>
         <div class="atts" id="atts"></div>
         <textarea id="in" rows="1" placeholder="Message Astryx" aria-label="Message"></textarea>
         <div class="tools">
           <button type="button" class="tb" id="plus" aria-label="Add attachment" aria-haspopup="true">${ICO.plus}</button>
           <button type="button" class="chip" id="model" title="Choose version" aria-haspopup="true"></button>
+          <button type="button" class="chip" id="effort" title="Effort" aria-haspopup="true"></button>
           <button type="button" class="tb" id="mic" aria-label="Voice to text">${ICO.mic}</button>
           <span class="sp"></span>
           <button id="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
@@ -543,7 +623,7 @@ function showChat(){
       <input type="file" id="fImg" accept="image/*" multiple hidden>
     </form>
     <div class="veil" id="veil"></div><aside class="drawer" id="dr" inert aria-label="Menu"></aside><div class="sheet" id="sh" hidden></div></div>`);
-  setModel(modelKey); renderChat(); setBusy(busy);
+  setModel(modelKey); setEffort(effort); setImgMode(imgMode); renderChat(); setBusy(busy);
   $('#mn').onclick = () => openDrawer(true);
   $('#veil').onclick = () => openDrawer(false);
   $('#kb').onclick = () => openKeys();
@@ -568,13 +648,14 @@ function showChat(){
     if (rec) rec.stop();
     inp.value = ''; inp.style.height = 'auto';
     const a = pending; pending = []; drawAtts();
+    askNotify();
     send(t, a);
   };
   setupComposer();
 }
 
 /* ---------- attachments, version picker, voice ---------- */
-let pending = [], rec = null;
+let pending = [], rec = null, imgMode = false;
 const MAXB = 18 * 1024 * 1024;
 const fmtOK = f => /^(image\/|text\/|application\/(pdf|json|xml|javascript|x-sh))/.test(f.type) || /\.(txt|md|csv|json|js|ts|tsx|jsx|py|java|c|cpp|h|cs|go|rs|rb|php|html|css|sql|sh|yml|yaml|xml|kt|swift|lua)$/i.test(f.name);
 const readB64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
@@ -603,6 +684,21 @@ function drawAtts(){
   box.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { pending.splice(+b.dataset.rm, 1); drawAtts(); });
 }
 
+function effMenu(){
+  const m = $('#ef');
+  m.innerHTML = Object.keys(EFFORTS).map(k => '<button type="button" role="menuitem" data-e="' + k + '"' + (k === effort ? ' class="on"' : '') + '>' + EFFORTS[k].n + '<small>' + esc(EFFORTS[k].d) + '</small></button>').join('');
+  m.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { setEffort(b.dataset.e); m.hidden = true; });
+}
+function setEffort(k){
+  effort = k; store.set('effort', k);
+  const c = $('#effort'); if (c) c.innerHTML = ICO.bolt + '<span>' + EFFORTS[k].n + '</span>';
+}
+function setImgMode(on){
+  imgMode = !!on;
+  const m = $('#mode'), i = $('#in'); if (!m || !i) return;
+  m.hidden = !imgMode; i.placeholder = imgMode ? 'Describe the image you want' : 'Message Astryx';
+}
+
 function modelMenu(){
   const m = $('#mm');
   m.innerHTML = Object.keys(MODELS).map(k => '<button type="button" role="menuitem" data-k="' + k + '"' + (k === modelKey ? ' class="on"' : '') + '>' + esc(MODELS[k].name) + '<small>' + esc(MODELS[k].sub || '') + '</small></button>').join('');
@@ -611,13 +707,16 @@ function modelMenu(){
 
 function setupComposer(){
   const pm = $('#pm'), mm = $('#mm');
-  const closeAll = () => { pm.hidden = true; mm.hidden = true; };
+  const ef = $('#ef'), closeAll = () => { pm.hidden = true; mm.hidden = true; ef.hidden = true; };
   $('#plus').onclick = e => { e.stopPropagation(); const o = pm.hidden; closeAll(); pm.hidden = !o; };
   $('#model').onclick = e => { e.stopPropagation(); if (busy) return; const o = mm.hidden; closeAll(); if (o) { modelMenu(); mm.hidden = false; } };
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeAll(); });
+  $('#effort').onclick = e => { e.stopPropagation(); const o = ef.hidden; closeAll(); if (o) { effMenu(); ef.hidden = false; } };
+  $('#modex').onclick = () => setImgMode(false);
   pm.onclick = e => {
     const b = e.target.closest('[data-a]'); if (!b) return;
     pm.hidden = true;
+    if (b.dataset.a === 'gen') { setImgMode(!imgMode); $('#in').focus(); return; }
     const id = { file: '#fFile', cam: '#fCam', img: '#fImg' }[b.dataset.a];
     $(id).click();
   };
@@ -640,7 +739,7 @@ function setupComposer(){
     r.onerror = ev => { if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') alert('Microphone access was blocked. Allow it in your browser settings to use voice input.'); };
     r.onend = () => {
       rec = null; mic.classList.remove('rec'); mic.setAttribute('aria-label', 'Voice to text');
-      const said = last.trim(); if (!said) return;
+      const said = last.trim(); if (!said || (said.length < 25 && !/,/.test(said))) return;   // short phrases skip the cleanup call to save usage
       const raw = (base + last).trim(); inp.style.opacity = '.55';
       tidy(said).then(t => { if (inp.value.trim() === raw) { inp.value = base + t; inp.dispatchEvent(new Event('input')); } })
         .catch(() => {}).finally(() => { inp.style.opacity = ''; });
@@ -686,6 +785,7 @@ function delChat(id){
   const c = chats.find(x => x.id === id);
   if (!c || !confirm('Delete this chat?')) return;
   if (job && job.c === c) stop();
+  dropImgs(c);
   chats = chats.filter(x => x !== c); if (cur === c) cur = null;
   saveChats(); renderChat(); drawer();
 }
@@ -719,16 +819,22 @@ function settings(){
     <label class="lab" for="sm">Default model</label>
     <select id="sm" class="field l">${Object.keys(MODELS).map(k => `<option value="${k}"${k === modelKey ? ' selected' : ''}>${MODELS[k].name}</option>`).join('')}</select>
     <p class="sub small">Signed in with ${esc(user.provider)} as ${esc(user.handle)}. Chats are saved on this device.</p>
-    <button class="btn" id="sk">API keys</button><button class="btn" id="sd">Delete all chats</button><button class="btn" id="so">Log out</button>`);
+    <button class="btn" id="sf">${noteLabel()}</button><button class="btn" id="sk">API keys</button><button class="btn" id="sd">Delete all chats</button><button class="btn" id="so">Log out</button>`);
   s.querySelector('#ss').onclick = e => {
     const n = s.querySelector('#sn').value.trim(); if (!n) return;
     user.nick = n; store.set('user', user); $('#hello').textContent = greet(); e.target.textContent = 'Saved';
   };
   s.querySelector('#sm').onchange = e => setModel(e.target.value);
+  s.querySelector('#sf').onclick = async e => {
+    if (!('Notification' in window) || Notification.permission === 'denied') return;
+    if (store.get('notify') !== false && Notification.permission === 'granted') store.set('notify', false);
+    else { store.set('notify', true); try { await Notification.requestPermission(); } catch (x) {} }
+    e.target.textContent = noteLabel();
+  };
   s.querySelector('#sk').onclick = () => openKeys(true);
   s.querySelector('#sd').onclick = () => {
     if (!confirm('Delete all chats? This can’t be undone.')) return;
-    stop(); chats = []; cur = null; saveChats(); closeSheet(); renderChat();
+    stop(); dropImgs(chats); chats = []; cur = null; saveChats(); closeSheet(); renderChat();
   };
   s.querySelector('#so').onclick = () => { stop(); user = null; cur = null; chats = []; projects = []; store.del('user'); showSignin(); };
 }
@@ -793,9 +899,10 @@ function setModel(k){
   modelKey = k; store.set('model', k);
   const c = $('#model'); if (c) c.innerHTML = '<span>' + esc(MODELS[k].name) + '</span>' + ICO.chev;
 }
-function setBusy(b){ busy = b; const s = $('#send'); if (s) s.disabled = b; }
+function setBusy(b){ busy = b; const s = $('#send'); if (s) s.disabled = b; wake(b); }
 
-const body = m => thLine(m.th) + md(m.text) +
+const imgHtml = m => m.img && m.img.length ? '<div class="gi">' + m.img.map(i => '<figure><img data-iid="' + i.id + '" alt="Generated image"><button type="button" class="btn" data-idl="' + i.id + '" data-mime="' + esc(i.mime || 'image/png') + '">Save image</button></figure>').join('') + '</div>' : '';
+const body = m => thLine(m.th) + md(m.text) + imgHtml(m) +
   (m.src && m.src.length ? '<div class="x src">Sources ' + m.src.map(s => '<a href="' + esc(s.u) + '" target="_blank" rel="noopener noreferrer">' + esc(s.t) + '</a>').join('') + '</div>' : '') +
   (m.note ? '<div class="x">' + esc(m.note) + '</div>' : '');
 
@@ -808,6 +915,7 @@ function addMsg(role, m){
   d.className = 'm ' + role;
   d.innerHTML = role === 'user' ? '<div class="b">' + attHtml(m) + esc(m.text) + '</div>' : '<img class="av" src="' + LOGO + '" alt=""><div class="b">' + body(m) + '</div>';
   $('#msgs').appendChild(d);
+  hydrate(d);
   return d;   // never auto-scrolls: the reader keeps their place
 }
 
@@ -828,21 +936,21 @@ function send(t, atts){
   cur.msgs.push(saved); cur.t = Date.now(); saveChats();
   $('#hint').hidden = true;
   const shown = { text: t, att: atts.map(a => ({ name: a.name, url: a.img ? a.url : '' })) };
-  ask(cur, addMsg('user', shown), atts);
+  ask(cur, addMsg('user', shown), atts, imgMode || autoImg(t || ''));
 }
 
-function ask(c, u, atts){
+function ask(c, u, atts, img){
   const row = addMsg('model', { text: '' }), box = row.querySelector('.b');
-  const j = job = { c, u, row, box, text: '', src: [], timer: 0, raf: 0, ctrl: null, atts: atts || [], t0: Date.now(), th: null, tick: 0 };
-  dots(j); setBusy(true); fit(j);
+  const j = job = { c, u, row, box, text: '', src: [], timer: 0, raf: 0, ctrl: null, atts: atts || [], t0: Date.now(), th: null, tick: 0, img: !!img };
+  dots(j, img ? 'Creating image' : null); setBusy(true); fit(j);
   j.tick = setInterval(() => { if (j.text) return; const e = j.box.querySelector('.tm'); if (e) e.textContent = fmtT(Date.now() - j.t0); }, 1000);
   const sc = $('#scroll'); sc.scrollTop += u.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8;
-  drive(j, modelKey);
+  if (img) driveImage(j); else drive(j, modelKey);
 }
 
 /* ---------- Gemini ---------- */
 const sleep = (ms, sg) => new Promise((ok, no) => { const t = setTimeout(ok, ms); sg.addEventListener('abort', () => { clearTimeout(t); no(new DOMException('Stopped', 'AbortError')); }, { once: true }); });
-const flaky = e => e.name !== 'AbortError' && (!e.status || [429, 500, 502, 503, 504].includes(e.status));
+const flaky = e => e.name !== 'AbortError' && (!e.status || [500, 502, 503, 504].includes(e.status));   // 429 (quota) is never retried: that only burns more usage
 const lean = {};   // models that rejected search / thinking settings
 
 const ORDER = ['hydrogen', 'f38', 'l35', 'fast', 'anti'];
@@ -853,7 +961,7 @@ async function drive(j, mk){
   for (;;) {
     tried.push(mk);
     j.text = ''; j.th = null; j.src = []; j.ctrl = new AbortController(); clearTimeout(j.timer);
-    if (mk !== 'fast' && MODELS[mk].think === 'MEDIUM') j.timer = setTimeout(() => offer(j), SLOW_MS);
+    if (mk === 'hydrogen') j.timer = setTimeout(() => offer(j), SLOW_MS);
     try {
       const r = await tryModel(j, mk);
       return done(j, r, fell ? MODELS[first].name + ' did not answer (' + short(last) + '), so ' + MODELS[mk].name + ' answered.' : '');
@@ -864,7 +972,7 @@ async function drive(j, mk){
       last = e;
       if (e.fatal) return fail(j, e, tried);
       const nx = ORDER.find(k => !tried.includes(k));
-      if (!nx) return fail(j, e, tried);
+      if (!nx || tried.length >= 2) return fail(j, e, tried);   // at most one backup model per message
       dots(j, MODELS[mk].name + ' failed (' + short(e) + '). Trying ' + MODELS[nx].name + '…');
       await sleep(600, j.ctrl.signal).catch(() => {});
       mk = nx; fell = true;
@@ -877,7 +985,7 @@ async function tryModel(j, mk){
     try { return await stream(j, mk); }
     catch (e) {
       if (e.name === 'TypeError') e.message = 'could not reach Google (network, ad blocker or blocked key)';
-      if (j.text || !flaky(e) || i >= 2) throw e;
+      if (j.text || !flaky(e) || i >= 1) throw e;
       dots(j, MODELS[mk].name + ': ' + short(e) + ' Retrying…');
       await sleep([1200, 3000][i], j.ctrl.signal);
     }
@@ -889,14 +997,18 @@ function sysText(c, mk){
   return 'You are Astryx, a friendly, capable AI assistant, currently running on ' + MODELS[mk].name + '. The user’s nickname is "' + user.nick +
     '". Current local date and time: ' + new Date().toString() + '. ' + KNOW +
     ' Your training data is out of date, so use Google Search for anything that may have changed (news, prices, software, AI models and versions) and trust search results over memory. Be clear and helpful.' +
-    ' You are an expert software engineer in every mainstream language and framework (JavaScript/TypeScript, Python, HTML/CSS, React, Node, Java, C/C++/C#, Go, Rust, SQL, Bash, Swift, Kotlin and more). When asked to code: understand the goal first, then write complete, correct, runnable, idiomatic code, never leaving placeholders or "rest of code here". Handle edge cases and errors, use clear names, keep it secure and efficient, and mentally run the code before answering. Put all code in fenced code blocks with the language name. For a game, app or web page, write ONE complete self-contained HTML file in a single code block and put its name right after the language on the fence line, like ```html Snake Game (also set the same name in the <title>). Never paste code outside a code block, keep any text around it short, and do not repeat the code after the block. When fixing bugs, find the root cause, explain it in one or two sentences, and give the corrected code. Give a short explanation after the code, and mention how to run or test it. If requirements are ambiguous, make a sensible assumption and state it. If the user attaches files, images or screenshots, read them carefully and use them.' +
+    ' You are an expert software engineer in every mainstream language and framework (JavaScript/TypeScript, Python, HTML/CSS, React, Node, Java, C/C++/C#, Go, Rust, SQL, Bash, Swift, Kotlin and more). When asked to code: understand the goal first, then write complete, correct, runnable, idiomatic code, never leaving placeholders or "rest of code here". Handle edge cases and errors, use clear names, keep it secure and efficient, and mentally run the code before answering. Put all code in fenced code blocks with the language name. For a game, app or web page, write ONE complete self-contained HTML file in a single code block and put its name right after the language on the fence line, like ```html Snake Game (also set the same name in the <title>). Never paste code outside a code block, keep any text around it short, and do not repeat the code after the block. When fixing bugs, find the root cause, explain it in one or two sentences, and give the corrected code. Give a short explanation after the code, and mention how to run or test it. If requirements are ambiguous, make a sensible assumption and state it. If the user attaches files, images or screenshots, read them carefully and use them. You cannot draw pictures yourself in this chat: if the user wants an image made, tell them to tap + and choose Create image.' +
+    (EFFORTS[effort].p ? ' ' + EFFORTS[effort].p : '') +
     (p && p.instr ? '\n\nInstructions for the project "' + p.name + '":\n' + p.instr : '');
 }
 
 async function stream(j, mk){
-  const m = MODELS[mk], msgs = [];
-  j.c.msgs.forEach(x => {
-    const tx = x.text || (x.att ? '(attached: ' + x.att.map(a => a.name).join(', ') + ')' : '');
+  const m = MODELS[mk], msgs = [], E = EFFORTS[effort];
+  let hist = j.c.msgs.slice(-14);   // only the recent part of the chat is sent, so long chats don't eat your usage
+  while (hist.length > 1 && hist[0].role !== 'user') hist.shift();
+  hist.forEach((x, n) => {
+    let tx = x.text || (x.img ? '(generated an image)' : x.att ? '(attached: ' + x.att.map(a => a.name).join(', ') + ')' : '');
+    if (n < hist.length - 2 && tx.length > 6000) tx = tx.slice(0, 6000) + '\n[…trimmed]';
     const l = msgs[msgs.length - 1];
     if (l && l.role === x.role) l.parts[0].text += '\n\n' + tx; else msgs.push({ role: x.role, parts: [{ text: tx }] });
   });
@@ -908,14 +1020,21 @@ async function stream(j, mk){
     });
   }
   if (m.sys === false && msgs[0]) msgs[0].parts[0].text = '[Instructions]\n' + sysText(j.c, mk) + '\n\n[Conversation]\n' + msgs[0].parts[0].text;
+  const lu = [...j.c.msgs].reverse().find(x => x.role === 'user'), useSearch = needsSearch(lu && lu.text);
   const post = full => {
+    const gc = { maxOutputTokens: Math.min(E.tok, m.max || 65536) };
+    if (m.think) gc.thinkingConfig = { thinkingLevel: E.lvl };
     const b = JSON.stringify(Object.assign(m.sys === false ? { contents: msgs } : { systemInstruction: { parts: [{ text: sysText(j.c, mk) }] }, contents: msgs },
-      full ? { tools: [{ google_search: {} }], generationConfig: m.think ? { thinkingConfig: { thinkingLevel: m.think } } : undefined } : {}));
+      full ? Object.assign({ generationConfig: gc }, useSearch ? { tools: [{ google_search: {} }] } : {}) : {}));
     return gCall('stream', m.id, b, j.ctrl.signal);
   };
   const full = !lean[m.id];
   let r = await post(full);
-  if (!r.ok && !r.authDead && [400, 429, 500, 503].includes(r.status) && full) { const r2 = await post(false); if (r2.ok) { r = r2; if (r.status === 400) lean[m.id] = true; } }
+  if (!r.ok && !r.authDead && [400, 500, 503].includes(r.status) && full) {
+    const st = r.status, et = st === 400 ? await r.clone().text().catch(() => '') : '';
+    const r2 = await post(false);
+    if (r2.ok) { r = r2; if (st === 400 && /think|tool|search|ground|maxOutput/i.test(et)) lean[m.id] = true; }
+  }
   if (!r.ok) {
     const d = (await r.json().catch(() => ({}))), er = ((Array.isArray(d) ? d[0] : d) || {}).error || {};
     const x = new Error((er.message || 'Request failed') + ' [' + r.status + ']'); x.status = r.status; if (r.authDead) x.fatal = true; throw x;
@@ -944,6 +1063,47 @@ async function stream(j, mk){
   return { text: j.text || (blocked ? 'That message was blocked.' : 'No response.'), src: j.src };
 }
 
+async function driveImage(j){
+  j.ctrl = new AbortController();
+  const lu = [...j.c.msgs].reverse().find(x => x.role === 'user'), t = ((lu && lu.text) || '').trim();
+  const parts = [{ text: t || 'Improve this image.' }];
+  const ups = (j.atts || []).filter(a => a.img && a.data);
+  ups.forEach(a => parts.push({ inlineData: { mimeType: a.type, data: a.data } }));
+  // "make it darker" style follow-ups edit the picture that was just made
+  const pv = j.c.msgs[j.c.msgs.length - 2];
+  if (!ups.length && pv && pv.role === 'model' && pv.img && pv.img.length && /\b(it|this|that|them|same|again|instead|change|add|remove|more|less|darker|lighter|bigger|smaller|version)\b/i.test(t)) {
+    const u = await imgGet(pv.img[0].id); if (u) parts.push({ inlineData: { mimeType: pv.img[0].mime || 'image/png', data: u.split(',')[1] } });
+  }
+  const body = JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } });
+  let last = null;
+  try {
+    for (const id of IMAGE_MODELS) {
+      const r = await gCall('gen', id, body, j.ctrl.signal);
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({})), er = ((Array.isArray(d) ? d[0] : d) || {}).error || {};
+        const x = new Error((er.message || 'Request failed') + ' [' + r.status + ']'); x.status = r.status; if (r.authDead) x.fatal = true;
+        last = x; if (x.fatal || r.status === 429) break; continue;
+      }
+      const d = await r.json(), o = (Array.isArray(d) ? d[0] : d) || {}, cd = (o.candidates || [])[0];
+      const ps = (cd && cd.content && cd.content.parts) || [], imgs = [];
+      const text = ps.filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
+      for (const p of ps) {
+        const q = p.inlineData || p.inline_data;
+        if (q && q.data) { const mime = q.mimeType || q.mime_type || 'image/png', iid = uid() + imgs.length; await imgPut(iid, 'data:' + mime + ';base64,' + q.data); imgs.push({ id: iid, mime }); }
+      }
+      if (imgs.length) return done(j, { text, src: [], img: imgs }, '');
+      if (text) return done(j, { text, src: [] }, 'No image was made. Try describing it differently.');
+      const why = (o.promptFeedback && o.promptFeedback.blockReason) || (cd && cd.finishReason);
+      last = new Error('No image came back' + (why ? ' (' + why + ')' : '') + '. Try rewording the prompt.');
+    }
+  } catch (e) {
+    if (j.dead || e.name === 'AbortError') return;
+    if (e.name === 'TypeError') e.message = 'could not reach Google (network, ad blocker or blocked key)';
+    return fail(j, e, null);
+  }
+  fail(j, last || new Error('Image generation failed'), null);
+}
+
 function paint(j){
   if (j.raf) return;
   j.raf = requestAnimationFrame(() => { j.raf = 0; j.box.innerHTML = thLine(j.th) + md(j.text, true); fit(j); });
@@ -951,22 +1111,25 @@ function paint(j){
 
 function done(j, r, note){
   clearTimeout(j.timer); clearInterval(j.tick); cancelAnimationFrame(j.raf); job = null; setBusy(false);
-  const m = { role: 'model', text: r.text, src: r.src }; m.th = j.th != null ? j.th : Date.now() - j.t0; if (note) m.note = note;
+  const m = { role: 'model', text: r.text, src: r.src || [] }; if (r.img) m.img = r.img; else m.th = j.th != null ? j.th : Date.now() - j.t0; if (note) m.note = note;
   j.c.msgs.push(m); j.c.t = Date.now(); saveChats();
-  j.box.innerHTML = body(m); fit(j);
+  j.box.innerHTML = body(m); hydrate(j.box); fit(j);
+  notify(r.img ? 'Your image is ready' : 'Astryx replied', r.img ? (r.text || 'Tap to see it.').slice(0, 110) : String(r.text).replace(/```[\s\S]*?```/g, ' (code) ').replace(/\s+/g, ' ').trim().slice(0, 110));
 }
 
 function fail(j, e, tried){
   clearTimeout(j.timer); clearInterval(j.tick); job = null; setBusy(false);
+  notify('Astryx couldn’t finish', short(e));
   j.row.classList.add('bad');
   const hint = e.fatal ? (keyList().length ? 'Google rejected your API key (it may be expired, restricted or out of quota). Tap the key at the top right to check or replace it.' : '')
+    : j.img && /quota|exhausted|RESOURCE|429|billing/i.test(e.message) ? 'Image generation usually needs billing turned on for your Google AI Studio project. Check your plan, or try again in a minute.'
     : /quota|exhausted|RESOURCE|429/i.test(e.message) ? 'The API quota or rate limit was reached. Wait a minute, or use a different API key.'
     : /not found|404|not supported/i.test(e.message) ? 'That model name does not exist on this key.'
     : '';
   j.box.innerHTML = esc('Astryx couldn’t get a reply. Last error: ' + e.message) + (hint ? '<div class="x">' + esc(hint) + '</div>' : '') +
     (tried && tried.length ? '<div class="x">Tried: ' + esc(tried.map(k => MODELS[k].name).join(', ')) + '</div>' : '') +
     '<div class="x"><button class="btn" data-retry>Try again</button></div>';
-  j.box.querySelector('[data-retry]').onclick = () => { j.row.remove(); const us = $('#msgs').querySelectorAll('.m.user'); ask(j.c, us[us.length - 1], j.atts); };
+  j.box.querySelector('[data-retry]').onclick = () => { j.row.remove(); const us = $('#msgs').querySelectorAll('.m.user'); ask(j.c, us[us.length - 1], j.atts, j.img); };
 }
 
 function offer(j){
@@ -991,9 +1154,16 @@ document.addEventListener('click', e => {
   const c = b.closest('.cc'), o = c && CODES[+c.dataset.ci]; if (!o) return;
   if (b.hasAttribute('data-dl')) dlCode(o); else runCode(o);
 });
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-idl]'); if (!b) return;
+  const u = await imgGet(b.dataset.idl); if (!u) return;
+  const a = document.createElement('a'); a.href = u; a.download = 'astryx-image.' + ((b.dataset.mime || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg');
+  document.body.appendChild(a); a.click(); a.remove();
+});
 document.addEventListener('keydown', e => { if (e.key !== 'Escape' || !$('#sh')) return; if (!$('#sh').hidden) closeSheet(); else openDrawer(false); });
 setInterval(() => { const h = $('#hello'); if (h && user) h.textContent = greet(); }, 15000);
 (async () => {
+  initSw();
   if (await discordReturn()) return;
   if (user) user.nick ? showChat() : showNick(); else showSignin();
 })();
